@@ -2062,7 +2062,7 @@ function renderRail() {
                    <div class="bm-rail-path">${state.folder}</div>
                    <button class="bm-refresh-btn ${state.refreshing ? "spinning" : ""}" id="refresh-folder-btn" title="Refresh — rescan this folder for changes" ${state.refreshing ? "disabled" : ""}>${ICONS.refresh}</button>
                  </div>
-                 <button class="bm-btn bm-btn-ghost bm-btn-sm bm-btn-block bm-aging-btn" id="open-aging-btn" title="How old every open bill in this folder is, what's coming due, and exportable reports — opens in its own window">${ICONS.chart} Bill aging report</button>`
+                 <button class="bm-btn bm-btn-ghost bm-btn-sm bm-btn-block bm-aging-btn" id="open-aging-btn" title="Bill aging (how old every open bill is and what's coming due) and volume by bill type (how many files went into each folder) — opens in its own window">${ICONS.chart} Reports</button>`
               : `<div class="bm-rail-hint">Pick a folder to browse its PDFs, JPGs, and PNGs.</div>`
           }
         </div>

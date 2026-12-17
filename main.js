@@ -1661,9 +1661,11 @@ ipcMain.handle("run-archive", (event, folder) => runArchive(folder));
 ipcMain.handle("run-scheduled-archive", (event, folder) => runScheduledArchive(folder));
 
 // --- Bill Aging --------------------------------------------------------------
-// A second window reporting how old every open bill in the open catalog is
-// against the payment commitment: tiles, a coming-due forecast, the age
-// spread, staff workload, a daily trend and an exportable report. The rules
+// The Reports window. Its Bill aging tab reports how old every open bill in
+// the open catalog is against the payment commitment: tiles, a coming-due
+// forecast, the age spread, staff workload, a daily trend and an exportable
+// report. Its Volume by bill type tab counts the files put in each folder
+// between two dates, from the same scan. The rules
 // live in aging-core.js; this part walks the folder, reads each bill's tags
 // (through metaCache, so the main window's reads are reused) and keeps the
 // report's state.
@@ -1903,7 +1905,7 @@ function openAgingWindow(folder) {
     height: 900,
     minWidth: 760,
     minHeight: 500,
-    title: "Bill Aging",
+    title: "Reports",
     backgroundColor: themeBackground(),
     autoHideMenuBar: true,
     icon: path.join(__dirname, "build", "icon.ico"),

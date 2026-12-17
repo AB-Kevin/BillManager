@@ -1,9 +1,10 @@
 "use strict";
 
-// The Bill Aging window (see the Bill Aging section of main.js, and
+// The Reports window (see the Bill Aging section of main.js, and
 // aging-core.js for how each bill's dates and category are worked out). It
-// reports on whichever folder the main window has open and follows it when
-// that changes. Charts are plain SVG. Filters, the View and saved reports are
+// has two tabs over the same scan: Bill aging, and Volume by bill type (how
+// many files went into each folder between two dates). It reports on
+// whichever folder the main window has open and follows it when that changes. Charts are plain SVG. Filters, the View and saved reports are
 // remembered on this computer (localStorage); settings and receipt-date
 // overrides are the catalog's, shared by everyone.
 
@@ -167,7 +168,7 @@ const breakdown = (bills, groups) => groups.map((g) => [g.label, bills.filter(g.
 function render() {
   const N = set().commitment_days;
   $("asof").textContent = "Data as of " + new Date(DATA.as_of).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-  $("commit-note").textContent = `${N} ${isBiz() ? "business-day" : "calendar-day"} payment commitment`;
+  renderHeadNote();
   $("fc-days").textContent = N;
   const hol = DATA.holidays_ahead || [];
   $("hol-note").textContent = isBiz()
@@ -181,6 +182,7 @@ function render() {
   renderPresets();
   renderAll();
   renderAttention();
+  renderVolume();
   const c = DATA.counts;
   const skTxt = Object.entries(DATA.skipped_archives || {}).map(([f, n]) => `${f} (${n})`).join(", ");
   $("foot").textContent = `Scanned ${c.scanned} bills (PDF/JPG/PNG) · ${c.entered} tagged Entered · ${c.other} in other folders · ` +
@@ -681,6 +683,159 @@ $("save-report").addEventListener("close", () => {
   renderPresets();
 });
 
+// ------------------------------------------------------------------ tabs
+const TABS = ["aging", "volume"];
+let TAB = TABS.includes(lsGet("reports-tab", "aging")) ? lsGet("reports-tab", "aging") : "aging";
+
+function setTab(t) {
+  TAB = t;
+  lsSet("reports-tab", t);
+  document.querySelectorAll("#tabs .tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+  $("tab-aging").hidden = t !== "aging";
+  $("tab-volume").hidden = t !== "volume";
+  // Settings are the aging report's (commitment, stages, staff).
+  $("btn-settings").hidden = t !== "aging";
+  renderHeadNote();
+  // The charts size themselves to their box, which has no width while the tab is hidden.
+  if (DATA && t === "aging") { renderForecast(); renderAge(); renderTrend(); }
+}
+
+function renderHeadNote() {
+  if (TAB === "volume") $("commit-note").textContent = "Volume by bill type";
+  else if (DATA) $("commit-note").textContent = `${set().commitment_days} ${isBiz() ? "business-day" : "calendar-day"} payment commitment`;
+  else $("commit-note").textContent = "Payment commitment";
+}
+
+// ------------------------------------------------------------------ volume by bill type
+// Each file counts toward the top folder it's in now (subfolders roll up), on
+// the date it was put there: `added`, the earliest created date any computer
+// has recorded for it (see aging-core.js). Every category counts, Entered
+// included. A preset is remembered as itself, so "This month" stays this month.
+const VOL = Object.assign({ preset: "thismonth", from: "", to: "" }, lsGet("bill-volume-range", {}));
+let VOL_OPEN = null; // the folder whose files are listed below the table; "" = every folder
+const VOL_PRESETS = [
+  ["today", "Today"], ["thisweek", "This week"], ["lastweek", "Last week"], ["thismonth", "This month"],
+  ["lastmonth", "Last month"], ["thisyear", "This year"], ["lastyear", "Last year"],
+];
+
+const isoAdd = (iso, n) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+// [from, to] for a preset, through today. Weeks start on Monday.
+function presetRange(key, today) {
+  const [y, m] = today.split("-");
+  const monday = isoAdd(today, -((new Date(today + "T00:00:00Z").getUTCDay() + 6) % 7));
+  const firstOfMonth = `${y}-${m}-01`;
+  switch (key) {
+    case "today": return [today, today];
+    case "thisweek": return [monday, today];
+    case "lastweek": return [isoAdd(monday, -7), isoAdd(monday, -1)];
+    case "lastmonth": { const end = isoAdd(firstOfMonth, -1); return [end.slice(0, 8) + "01", end]; }
+    case "thisyear": return [`${y}-01-01`, today];
+    case "lastyear": return [`${+y - 1}-01-01`, `${+y - 1}-12-31`];
+    default: return [firstOfMonth, today];
+  }
+}
+
+function volumeRange() { return VOL.preset ? presetRange(VOL.preset, DATA.today) : [VOL.from, VOL.to]; }
+
+function describeRange([from, to]) {
+  if (from && to) return from === to ? fmtD(from) : `${fmtD(from)} – ${fmtD(to)}`;
+  if (from) return `${fmtD(from)} onward`;
+  if (to) return `through ${fmtD(to)}`;
+  return "all dates";
+}
+
+// Every scanned top folder, empty ones included, in the aging charts' order.
+function volumeFolders() {
+  const present = new Set([...DATA.folders_available, ...DATA.bills.map((b) => b.folder)]);
+  const rest = [...present].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  return [...new Set([...set().tracked_folders, ...set().collections_folders, ...rest])].filter((f) => present.has(f));
+}
+
+function volumeData() {
+  const [from, to] = volumeRange();
+  const bills = DATA.bills.filter((b) => (!from || b.added >= from) && (!to || b.added <= to));
+  const rows = volumeFolders().map((f) => ({ folder: f, bills: bills.filter((b) => b.folder === f) }));
+  return { from, to, bills, rows };
+}
+
+function setVolumeRange(patch) {
+  Object.assign(VOL, patch);
+  lsSet("bill-volume-range", VOL);
+  renderVolume();
+}
+
+function renderVolume() {
+  if (!DATA) return;
+  const { from, to, bills, rows } = volumeData();
+  $("v-from").value = from;
+  $("v-to").value = to;
+  $("v-presets").innerHTML = VOL_PRESETS.map(([k, l]) => `<button data-k="${k}" class="${VOL.preset === k ? "on" : ""}">${esc(l)}</button>`).join("");
+  $("v-presets").querySelectorAll("button").forEach((b) => b.onclick = () => setVolumeRange({ preset: b.dataset.k }));
+  const range = describeRange([from, to]);
+  if (from && to && from > to) {
+    $("v-result").innerHTML = `<span class="warn">The From date is after the To date.</span>`;
+    $("v-table").innerHTML = "";
+    $("v-files-card").hidden = true;
+    return;
+  }
+  const total = bills.length;
+  const unc = bills.filter((b) => b.uncertain).length;
+  $("v-result").innerHTML = `<b>${total}</b> file${total === 1 ? "" : "s"} added ${from || to ? "" : "on "}${esc(range)}` +
+    (unc ? ` · <span title="Created more than a day after it was last modified, so it was likely copied or synced in later than it arrived">${unc} with an uncertain date</span>` : "");
+  $("v-print-head").innerHTML = `<h1>Volume by bill type</h1><div>Files added ${esc(range)}</div>` +
+    `<div>Data as of ${esc(new Date(DATA.as_of).toLocaleString())} · ${total} files · counted by the folder each file is in now, dated by when it was created there</div>`;
+  const max = Math.max(1, ...rows.map((r) => r.bills.length));
+  const pct = (n) => (total ? `${Math.round((n / total) * 1000) / 10}%` : "—");
+  $("v-table").innerHTML = `<tr><th>Folder</th><th class="n">Files</th><th class="n">Share</th><th></th></tr>` +
+    rows.map((r) => `<tr class="click ${VOL_OPEN === r.folder ? "sel" : ""}" data-f="${esc(r.folder)}" title="List these files">` +
+      `<td><i class="dot" style="background:${folderColor(r.folder)}"></i>${esc(r.folder)}</td>` +
+      `<td class="n">${r.bills.length}</td><td class="n">${pct(r.bills.length)}</td>` +
+      `<td class="bar"><div class="vbar"><i style="width:${(r.bills.length / max) * 100}%;background:${folderColor(r.folder)}"></i></div></td></tr>`).join("") +
+    `<tr class="click total ${VOL_OPEN === "" ? "sel" : ""}" data-f="" title="List every file"><td>Total</td><td class="n">${total}</td><td class="n">${total ? "100%" : "—"}</td><td></td></tr>`;
+  $("v-table").querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => {
+    VOL_OPEN = VOL_OPEN === tr.dataset.f ? null : tr.dataset.f;
+    renderVolume();
+    if (VOL_OPEN != null) $("v-files-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+  renderVolumeFiles(bills, range);
+}
+
+function renderVolumeFiles(bills, range) {
+  const card = $("v-files-card");
+  if (VOL_OPEN == null || (VOL_OPEN && !volumeFolders().includes(VOL_OPEN))) { VOL_OPEN = null; card.hidden = true; return; }
+  const list = bills.filter((b) => VOL_OPEN === "" || b.folder === VOL_OPEN)
+    .sort((a, b) => (a.added < b.added ? 1 : a.added > b.added ? -1 : a.name.localeCompare(b.name)));
+  card.hidden = false;
+  $("v-files-title").textContent = `${VOL_OPEN || "Every folder"} · ${range} · ${list.length} file${list.length === 1 ? "" : "s"}`;
+  $("v-files").innerHTML = `<tr><th>File</th><th>Folder</th><th>Added</th><th>Category</th><th>Tags</th><th class="act"></th></tr>` +
+    (list.map((b) => `<tr>
+      <td class="file"><button class="filelink" data-show="${b.id}" title="Show ${esc(b.path)} in BillManager">${esc(b.name)}</button></td>
+      <td>${esc(b.folder)}${b.subfolder ? `<span class="src"> / ${esc(b.subfolder)}</span>` : ""}</td>
+      <td>${fmtD(b.added)}${b.uncertain ? ' <span class="warn" title="Likely copied or synced in later than it arrived">⚠</span>' : ""}</td>
+      <td><i class="dot" style="background:${catOf(b.category).color}"></i>${esc(catOf(b.category).label)}</td>
+      <td>${b.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</td>
+      <td class="act"><div class="row-actions">
+        <button class="sm" data-open="${b.id}" title="Open the file">Open</button>
+        <button class="sm" data-folder="${b.id}" title="Show in File Explorer">Folder</button></div></td></tr>`).join("") ||
+      `<tr><td colspan="6" class="src empty-row">No files added in this range.</td></tr>`);
+  bindRowActions($("v-files"));
+}
+
+async function exportVolumeCsv() {
+  if (!DATA) return;
+  const { from, to, bills, rows } = volumeData();
+  if (from && to && from > to) return alert("The From date is after the To date.");
+  const q = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const lines = [`# Volume by bill type — files added ${describeRange([from, to])} — data as of ${DATA.as_of}`, "Folder,Files",
+    ...rows.map((r) => `${q(r.folder)},${r.bills.length}`), `Total,${bills.length}`];
+  try {
+    await window.aging.saveCsv(`bill-volume-${from || "start"}-to-${to || DATA.today}.csv`, "\ufeff" + lines.join("\r\n"));
+  } catch (e) {
+    alert("Couldn't save the CSV: " + cleanError(e));
+  }
+}
+
 // ------------------------------------------------------------------ export
 async function exportCsv() {
   const rows = filtered();
@@ -709,7 +864,13 @@ $("split").onchange = () => { VIEW.split = $("split").value; lsSet("bill-aging-v
 Object.values(F_IDS).forEach((id) => $(id).addEventListener(id === "f-q" ? "input" : "change", () => { lsSet("bill-aging-filters", getFilters()); renderTable(); }));
 $("cap-toggle").onchange = () => saveSettings({ capacity_enabled: $("cap-toggle").checked });
 $("cap-value").onchange = () => saveSettings({ capacity_per_day: Math.max(1, +$("cap-value").value || 20) });
-let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => DATA && (renderForecast(), renderAge(), renderTrend()), 150); });
+let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => DATA && TAB === "aging" && (renderForecast(), renderAge(), renderTrend()), 150); });
+document.querySelectorAll("#tabs .tab").forEach((b) => b.onclick = () => setTab(b.dataset.tab));
+$("v-from").onchange = $("v-to").onchange = () => setVolumeRange({ preset: "", from: $("v-from").value, to: $("v-to").value });
+$("v-csv").onclick = exportVolumeCsv;
+$("v-print").onclick = () => window.print();
+$("v-files-close").onclick = () => { VOL_OPEN = null; renderVolume(); };
+setTab(TAB);
 // Coming back from tagging bills in the main window: rescan, so the numbers
 // match. Scans reuse the main window's tag reads, so this is quick.
 window.addEventListener("focus", () => {

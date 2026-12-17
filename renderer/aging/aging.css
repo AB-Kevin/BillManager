@@ -20,6 +20,9 @@
   --grid: #353132;
 }
 
+/* .bm-btn sets display, which would otherwise beat the hidden attribute. */
+[hidden] { display: none !important; }
+
 /* styles.css makes the main window a fixed app shell; this one is a page that scrolls. */
 html, body { height: auto; }
 body { overflow: auto; background: var(--bg); color: var(--ink); }
@@ -58,6 +61,14 @@ main button.filelink {
 }
 main button.filelink:hover { text-decoration: underline; }
 .mono button.filelink { white-space: normal; word-break: break-all; font-family: inherit; }
+
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+main button.tab {
+  border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; margin-bottom: -1px;
+  padding: 8px 14px; font-size: 13.5px; font-weight: 500; color: var(--muted);
+}
+main button.tab:hover { color: var(--ink); }
+main button.tab.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
 
 .error, .notice { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; border: 1px solid; }
 .error { color: var(--text-danger); border-color: var(--text-danger); background: color-mix(in srgb, var(--text-danger) 8%, var(--card)); }
@@ -194,6 +205,15 @@ fieldset > label input[type=text] { flex: 1; }
 .hol-wrap textarea { font: 12px Consolas, ui-monospace, monospace; resize: vertical; }
 #hol-note { font-weight: 600; color: var(--ink); }
 
+/* Volume by bill type */
+main .presets button.on { background: var(--soft); border-color: var(--muted); color: var(--ink); font-weight: 600; }
+.volume { max-width: 900px; margin-top: 4px; }
+.volume td.bar { width: 50%; }
+.vbar { height: 10px; background: var(--grid); border-radius: 2px; }
+.vbar i { display: block; height: 100%; border-radius: 2px; }
+.volume tr.total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: none; }
+.volume tr.sel td { background: var(--soft); }
+
 .foot { color: var(--muted); font-size: 12px; margin-top: 10px; }
 .print-head { display: none; }
 
@@ -209,7 +229,7 @@ fieldset > label input[type=text] { flex: 1; }
 
 @media print {
   body { background: #fff; color: #000; }
-  .ag-header, .viewbar, .tiles, .grid2, #attention-card, .presets, .filters, .actions, .foot, .row-actions,
+  .ag-header, .tabs, #v-files-close, .viewbar, .tiles, .grid2, #attention-card, .presets, .filters, .actions, .foot, .row-actions,
   .bills td.act, .bills th.act, .notice { display: none !important; }
   main { padding: 0; max-width: none; }
   .card { border: none; padding: 0; }
@@ -221,4 +241,8 @@ fieldset > label input[type=text] { flex: 1; }
   .bills td.file { max-width: none; }
   main button.filelink { color: #000; white-space: normal; }
   .pill { color: #000 !important; background: none !important; border: 1px solid #999; }
+  .volume { max-width: none; }
+  .volume th, .volume td { font-size: 11px; padding: 4px 6px; }
+  .vbar, .vbar i { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .volume tr.sel td { background: none; }
 }

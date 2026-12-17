@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="UTF-8" />
-    <title>Bill Aging</title>
+    <title>Reports</title>
     <!-- Bundled, so the window looks right without an internet connection. -->
     <link rel="stylesheet" href="../../node_modules/@fontsource/poppins/300.css" />
     <link rel="stylesheet" href="../../node_modules/@fontsource/poppins/400.css" />
@@ -18,7 +18,7 @@
     <header class="bm-header ag-header">
       <div class="bm-header-brand">
         <img class="bm-logo" src="../assets/logo-primary-lockup.jpg" alt="Anabaptist Brotherhood" />
-        <span class="bm-header-app">Bill Aging</span>
+        <span class="bm-header-app">Reports</span>
       </div>
       <div class="ag-head-info">
         <div id="commit-note">Payment commitment</div>
@@ -31,10 +31,15 @@
     </header>
 
     <main>
+      <nav class="tabs" id="tabs">
+        <button class="tab" data-tab="aging">Bill aging</button>
+        <button class="tab" data-tab="volume">Volume by bill type</button>
+      </nav>
       <div id="error" class="error" hidden></div>
       <div id="notice" class="notice" hidden></div>
 
       <div id="content" hidden>
+        <div id="tab-aging">
         <section class="viewbar">
           <span class="vb-label">View</span>
           <div id="view-chips" class="chips"></div>
@@ -123,6 +128,35 @@
           <p class="hint">"Date uncertain" means the file looks copied or synced here, so its real receipt date is unknown. Set the correct date and it sticks, even if the file moves.</p>
           <div class="table-wrap"><table class="mini" id="att-table"></table></div>
         </section>
+        </div>
+
+        <div id="tab-volume" hidden>
+          <section class="card" id="volume">
+            <div class="card-head">
+              <h2>Volume by bill type</h2>
+              <div class="actions">
+                <button id="v-csv">Export CSV</button>
+                <button id="v-print">Print report</button>
+              </div>
+            </div>
+            <p class="hint">How many files were put in each folder between two dates. Each file counts toward the folder it's in now, subfolders included, whether or not it's tagged Entered. Its date is when it was created in the folder: the earliest created date any computer has recorded for it. Archive folders aren't scanned, so bills that have since been archived drop out of older ranges.</p>
+            <div class="presets" id="v-presets"></div>
+            <div class="filters">
+              <label>From <input type="date" id="v-from"></label>
+              <label>To <input type="date" id="v-to"></label>
+            </div>
+            <div class="print-head" id="v-print-head"></div>
+            <div class="result-line" id="v-result"></div>
+            <table class="mini volume" id="v-table"></table>
+          </section>
+          <section class="card" id="v-files-card" hidden>
+            <div class="card-head">
+              <h2 id="v-files-title"></h2>
+              <button class="link" id="v-files-close">Close</button>
+            </div>
+            <div class="table-wrap"><table class="bills" id="v-files"></table></div>
+          </section>
+        </div>
 
         <footer class="foot" id="foot"></footer>
       </div>

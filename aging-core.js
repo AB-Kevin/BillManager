@@ -448,6 +448,10 @@ function computeReport({
       category,
       receipt,
       receipt_time: localDateTime(receiptMs, false),
+      // When the file was put in the catalog, for the Volume by bill type
+      // report: the earliest created date any computer has recorded for it.
+      // Unlike receipt, a manual override doesn't change it.
+      added: localDate(fsMs),
       source,
       uncertain,
       created: localDateTime(created, false),

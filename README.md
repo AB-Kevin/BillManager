@@ -10,10 +10,21 @@ and the tags/comments travel with the file itself. A file can hold multiple
 comments — they're stored together in the same metadata field, separated
 internally so they round-trip cleanly.
 
-## Bill aging report
+## Reports
 
-**Bill aging report** in the left rail opens a second window that reports on
-the open folder against the payment commitment (10 business days by default):
+**Reports** in the left rail opens a second window with two tabs, both
+reporting on the open folder.
+
+**Volume by bill type** counts how many files were put in each folder between
+two dates (presets for this week, this month and so on, or any range), with
+CSV export and print. Click a folder to list its files. Each file counts
+toward the top-level folder it's in now, subfolders included, whether or not
+it's tagged *Entered*. Its date is the earliest created date any computer has
+recorded for it, not the modified date shown in the main window (that changes
+whenever a tag or comment is saved). Archive folders aren't scanned, so bills
+that have since been archived drop out of older ranges.
+
+**Bill aging** reports on the open folder against the payment commitment (10 business days by default):
 what's open, overdue and coming due, the age spread, staff workload, a daily
 trend, and a filterable report you can export to CSV or print. Clicking a
 bill's name selects it in the main window. It replaces the standalone Python
