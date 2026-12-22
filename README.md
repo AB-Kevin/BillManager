@@ -153,8 +153,9 @@ if a test fails.
 - Deleting a file (with a confirmation prompt first), moving a file, editing
   its tags/comments, or renaming/deleting a predefined tag in the tag manager
   can all be undone with the "Undo" button in the top bar (or Ctrl+Z), one step
-  at a time. A deleted file is only gone for good once the app is closed and
-  reopened — until then it's held out of sight so Undo can bring it back.
+  at a time. A deleted file goes to the Recycle Bin, where it can be restored
+  as usual; the app also keeps a private copy until it's closed and reopened,
+  so Undo can bring it back.
   Checkbox-select several files to move or delete them as one batch (and undo
   the whole batch as one step) from the bulk-actions bar above the grid.
 - The installer icon lives in `build/icon.ico`, referenced under `"win"` in

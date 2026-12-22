@@ -268,17 +268,19 @@ function saveFileMeta(folder, path, patch) {
 // every single time, lock or no lock -- resaving the file rewrites the table
 // (see resave-pdf in main.js), and then the save goes through.
 async function attemptSaveFileMeta(folder, path, patch, isRetry = false) {
+  path = currentPath(path);
+  let result;
   try {
-    await window.api.updateFileMeta(folder, path, patch);
+    result = await window.api.updateFileMeta(folder, path, patch);
   } catch (e) {
     const name = path.split("/").pop();
     if (!isRetry) {
       const choice = await askAfterSaveError(name, e.message || String(e), path.toLowerCase().endsWith(".pdf"));
       if (choice === "retry") return attemptSaveFileMeta(folder, path, patch, true);
       if (choice === "resave") {
-        const result = await window.api.resavePdf(folder, path);
-        if (!result.error) return attemptSaveFileMeta(folder, path, patch, true);
-        alert(result.error);
+        const resaved = await window.api.resavePdf(folder, path);
+        if (!resaved.error) return attemptSaveFileMeta(folder, path, patch, true);
+        alert(resaved.error);
       }
     }
     if (isRetry) {
@@ -286,6 +288,59 @@ async function attemptSaveFileMeta(folder, path, patch, isRetry = false) {
     }
     throw e;
   }
+  if (result && result.missing) {
+    reportMissingFile(path.split("/").pop());
+    throw new Error(`"${path}" is no longer in this folder.`);
+  }
+}
+
+// A save to a file that's no longer there (main.js answers { missing: true })
+// means the list is out of date: the file was moved, renamed or deleted,
+// most likely from another computer through the sync client. Retry and
+// Resave PDF can't help with that, so say what happened and re-list the
+// folder. A bulk edit can hit several such files at once, so they're
+// gathered into one message. The refresh isn't awaited: refreshFiles waits
+// out pending saves, and the one reporting this is still among them.
+const missingFileNames = new Set();
+let missingFileTimer = null;
+
+function reportMissingFile(name) {
+  missingFileNames.add(name);
+  clearTimeout(missingFileTimer);
+  missingFileTimer = setTimeout(() => {
+    const names = [...missingFileNames];
+    missingFileNames.clear();
+    const list = names.map((n) => `• ${n}`).join("\n");
+    alert(
+      `${names.length === 1 ? "This file is" : "These files are"} no longer where the list showed, so your change wasn't saved:\n\n${list}\n\n` +
+        "Someone may have moved, renamed or deleted it, possibly from another computer. The list will now refresh. If it was deleted, look in the Recycle Bin, or in the SharePoint site's recycle bin if it was deleted on another computer."
+    );
+    refreshFiles();
+  }, 300);
+}
+
+// Where each file the app has moved or renamed this session went, old path
+// to new, so a save started under an older path (an Undo of a tag or comment
+// edit, a comment still being typed) follows the file instead of failing
+// with "File not found". Only covers moves made in this window; a file moved
+// elsewhere is reported by reportMissingFile above.
+const pathMoves = new Map();
+
+function notePathMoved(from, to) {
+  if (!from || !to || from === to) return;
+  // Moving back to a path that was itself moved away from (undoing a move)
+  // drops that older entry, so the chain can't loop.
+  pathMoves.delete(to);
+  pathMoves.set(from, to);
+}
+
+function currentPath(p) {
+  const seen = new Set();
+  while (pathMoves.has(p) && !seen.has(p)) {
+    seen.add(p);
+    p = pathMoves.get(p);
+  }
+  return p;
 }
 
 // confirm() blocked the renderer, so a bulk tag edit failing on several files
@@ -556,6 +611,10 @@ async function refreshFiles(skipFocusNudge = false, { fresh = false } = {}) {
     // by this same action, deleted, or changed outside the app) rather than leaving
     // a stale selection the user can't see.
     const validPaths = new Set(state.files.map((f) => f.path));
+    // A path with a file on it again (a new scan dropped in under a name that
+    // was moved away from) is that file's now, so saves to it stop following
+    // the old one.
+    validPaths.forEach((p) => pathMoves.delete(p));
     state.selected.forEach((p) => {
       if (!validPaths.has(p)) state.selected.delete(p);
     });
@@ -581,6 +640,7 @@ async function refreshFiles(skipFocusNudge = false, { fresh = false } = {}) {
 // outside the app) or main.js couldn't read a new entry back (`file` is null).
 // Callers run settleMetaWritesBeforeRename first.
 async function replaceRenamedFiles(renamed) {
+  for (const r of renamed) notePathMoved(r.from, r.to);
   // Review mode follows the file it's showing to its new name. Otherwise the
   // old path drops out of the list and maybeAdvanceReview treats that as the
   // file leaving review, stepping on to whichever file now sits in its spot.
@@ -602,8 +662,10 @@ async function replaceRenamedFiles(renamed) {
 // replaceRenamedFiles follows it forward. The refreshFiles() that
 // undoActionById runs afterward then finds it under its old name.
 async function renameBackForUndo(path, prevName) {
+  path = currentPath(path);
   const r = await window.api.renameFile(state.folder, path, prevName);
   if (r && r.error) throw new Error(r.error);
+  notePathMoved(path, r.path);
   if (state.reviewMode && state.reviewCursor === path) setReviewCursorState(r.path);
 }
 
@@ -840,9 +902,12 @@ async function moveSelected(destDir) {
       state.selected = new Set([result.path]);
       state.selectAnchor = result.path;
       const movedTo = result.path;
+      notePathMoved(file.path, movedTo);
       pushUndo(`Move "${name}"`, async () => {
-        const r = await window.api.moveFile(state.folder, movedTo, prevDir);
+        const from = currentPath(movedTo);
+        const r = await window.api.moveFile(state.folder, from, prevDir);
         if (r && r.error) throw new Error(r.error);
+        notePathMoved(from, r.path);
       });
     } catch (e) {
       // Shouldn't happen — the main-process move no longer throws — but resync
@@ -863,6 +928,7 @@ async function moveSelected(destDir) {
     const result = await window.api.moveFiles(state.folder, paths, destDir);
     moved = (result && result.moved) || [];
     errors = (result && result.errors) || [];
+    for (const m of moved) notePathMoved(m.from, m.to);
   } catch (e) {
     // Shouldn't happen — moveOneFile no longer throws — but if the IPC call
     // itself fails outright, still fall through to resync below rather than
@@ -1071,8 +1137,10 @@ async function undoBulkMove(moved) {
   const errors = [];
   for (const { from, to } of moved) {
     const destDir = from.includes("/") ? from.slice(0, from.lastIndexOf("/")) : "";
-    const result = await window.api.moveFile(state.folder, to, destDir);
-    if (result && result.error) errors.push(`${to}: ${result.error}`);
+    const at = currentPath(to);
+    const result = await window.api.moveFile(state.folder, at, destDir);
+    if (result && result.error) errors.push(`${at}: ${result.error}`);
+    else notePathMoved(at, result.path);
   }
   if (errors.length > 0) {
     throw new Error(`Some files couldn't be moved back:\n${errors.join("\n")}`);
@@ -1087,7 +1155,7 @@ async function deleteSelected() {
   if (files.length === 0 || !state.folder) return;
   const paths = files.map((f) => f.path);
   const label = files.length === 1 ? `"${files[0].name}"` : `${files.length} files`;
-  if (!confirm(`Delete ${label} from disk? You can undo this with Ctrl+Z until you close the app.`)) return;
+  if (!confirm(`Move ${label} to the Recycle Bin? You can also undo this with Ctrl+Z until you close the app.`)) return;
   let deleted = [];
   let errors = [];
   try {

@@ -76,10 +76,12 @@ nativeTheme.on("updated", () => {
   }
 });
 
-// Deleted files land here instead of being unlinked outright, so the renderer's
-// Undo stack can restore one. The stack only lives in memory, so anything still
-// sitting here is unreachable the moment the app restarts — safe to purge for
-// good on every launch, before any new deletes have a chance to land in it.
+// A deleted file goes to the system Recycle Bin, and a private copy of it is
+// kept here so the renderer's Undo stack can put it back (see trashOneFile).
+// The stack only lives in memory, so anything still sitting here is
+// unreachable the moment the app restarts — safe to purge on every launch,
+// before any new deletes have a chance to land in it. The Recycle Bin still
+// has the file after that.
 const TRASH_DIR = path.join(app.getPath("userData"), "trash");
 
 app.whenReady().then(() => {
@@ -1029,9 +1031,15 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// A file that's no longer at relPath (moved, renamed or deleted, often from
+// another computer through the sync client, while this window's list still
+// showed it) comes back as { missing: true } rather than an error, so the
+// renderer can say so plainly instead of offering Retry or Resave PDF,
+// neither of which can help.
 ipcMain.handle("update-file-meta", async (event, folder, relPath, patch) => {
   const full = path.join(folder, relPath);
   const ext = path.extname(relPath).toLowerCase();
+  if (!fs.existsSync(full)) return { missing: true };
   const current = await readFileMeta(full, ext);
   const merged = { ...current, ...patch };
   const hashBefore = headHashOrNull(full);
@@ -1044,6 +1052,7 @@ ipcMain.handle("update-file-meta", async (event, folder, relPath, patch) => {
       return merged;
     } catch (err) {
       lastErr = err;
+      if (!fs.existsSync(full)) return { missing: true };
       if (attempt < META_WRITE_RETRIES) await delay(META_WRITE_RETRY_DELAY_MS);
     }
   }
@@ -1095,18 +1104,24 @@ ipcMain.handle("show-choice", async (event, { message, detail, buttons, cancelId
   return response;
 });
 
-// Rather than unlinking outright, moves the file into TRASH_DIR under a random
-// name and hands the renderer that path back. This is what makes Undo possible
-// for a delete: the bytes (and the tags/comments embedded in them) are still on
-// disk, just not where the catalog can see them. They're only gone for good once
-// the app restarts and TRASH_DIR gets purged (see app.whenReady above).
-function trashOneFile(folder, relPath) {
+// Sends the file to the system Recycle Bin, so it can be found and restored
+// there like anything deleted in File Explorer, even after the app restarts.
+// There's no API to take a file back out of the Recycle Bin, so first a copy
+// goes into TRASH_DIR under a random name, and that path goes back to the
+// renderer: Undo restores from the copy (the bytes, and the tags/comments
+// embedded in them). The copy is made before anything is deleted and removed
+// again if the Recycle Bin refuses the file, so a failure never loses the bill.
+async function trashOneFile(folder, relPath) {
   const full = path.join(folder, relPath);
   const ext = path.extname(relPath).toLowerCase();
   const trashPath = path.join(TRASH_DIR, `${crypto.randomUUID()}${ext}`);
   try {
-    moveFileSafe(full, trashPath);
+    fs.copyFileSync(full, trashPath);
+    await shell.trashItem(full);
   } catch (e) {
+    try {
+      fs.unlinkSync(trashPath);
+    } catch {}
     // Same reasoning as moveOneFile's catch: a transiently locked file becomes a
     // per-file failure instead of throwing, so it doesn't take a whole batch down.
     return { error: `Couldn't delete "${path.basename(relPath)}": ${e.message}` };
@@ -1126,14 +1141,15 @@ ipcMain.handle("delete-files-batch", async (event, folder, relPaths) => {
   const deleted = [];
   const errors = [];
   for (const relPath of relPaths) {
-    const result = trashOneFile(folder, relPath);
+    const result = await trashOneFile(folder, relPath);
     if (result.error) errors.push({ path: relPath, error: result.error });
     else deleted.push({ path: relPath, trashPath: result.trashPath });
   }
   return { deleted, errors };
 });
 
-// Undoes a delete: moves a trashed file back to its original relative path.
+// Undoes a delete: moves a trashed file's copy back to its original relative
+// path. The Recycle Bin keeps its own copy, which can be emptied as usual.
 // Refuses to clobber a file that has since reappeared at that path, same as a
 // regular move.
 ipcMain.handle("restore-file", async (event, trashPath, folder, relPath) => {
