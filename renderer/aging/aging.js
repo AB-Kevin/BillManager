@@ -707,18 +707,26 @@ function renderHeadNote() {
 }
 
 // ------------------------------------------------------------------ volume by bill type
-// Each file counts toward the top folder it's in now (subfolders roll up), on
-// the date it was put there: `added`, the earliest created date any computer
-// has recorded for it (see aging-core.js). Every category counts, Entered
-// included. A preset is remembered as itself, so "This month" stays this month.
+// Counts placements: each time a file was put in a top folder (subfolders
+// roll up), from the record main.js keeps as files arrive (see volume-core.js).
+// A file still counts after it's moved on, archived or deleted. A preset is
+// remembered as itself, so "This month" stays this month.
 const VOL = Object.assign({ preset: "thismonth", from: "", to: "" }, lsGet("bill-volume-range", {}));
-let VOL_OPEN = null; // the folder whose files are listed below the table; "" = every folder
+// The files listed below the tables: { folder, day }, "" folder = every
+// folder, null day = the whole range. null = none listed.
+let VOL_OPEN = null;
 const VOL_PRESETS = [
-  ["today", "Today"], ["thisweek", "This week"], ["lastweek", "Last week"], ["thismonth", "This month"],
-  ["lastmonth", "Last month"], ["thisyear", "This year"], ["lastyear", "Last year"],
+  ["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"],
+  ["thismonth", "This month"], ["lastmonth", "Last month"], ["thisyear", "This year"], ["lastyear", "Last year"],
 ];
+const HOW = {
+  new: { label: "Arrived", title: "New to the catalog here. Dated by when the file was created." },
+  moved: { label: "Moved in", title: "Moved here from another folder. Dated by when it was moved." },
+  start: { label: "Already there", title: "Already in this folder when tracking started. Dated by when it reached the catalog." },
+};
 
 const isoAdd = (iso, n) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const fmtDT = (iso) => `${fmtD(iso)} ${new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 
 // [from, to] for a preset, through today. Weeks start on Monday.
 function presetRange(key, today) {
@@ -727,6 +735,7 @@ function presetRange(key, today) {
   const firstOfMonth = `${y}-${m}-01`;
   switch (key) {
     case "today": return [today, today];
+    case "yesterday": return [isoAdd(today, -1), isoAdd(today, -1)];
     case "thisweek": return [monday, today];
     case "lastweek": return [isoAdd(monday, -7), isoAdd(monday, -1)];
     case "lastmonth": { const end = isoAdd(firstOfMonth, -1); return [end.slice(0, 8) + "01", end]; }
@@ -739,24 +748,39 @@ function presetRange(key, today) {
 function volumeRange() { return VOL.preset ? presetRange(VOL.preset, DATA.today) : [VOL.from, VOL.to]; }
 
 function describeRange([from, to]) {
-  if (from && to) return from === to ? fmtD(from) : `${fmtD(from)} – ${fmtD(to)}`;
+  if (from && to) return from === to ? `${dow(from)} ${fmtD(from)}` : `${fmtD(from)} – ${fmtD(to)}`;
   if (from) return `${fmtD(from)} onward`;
   if (to) return `through ${fmtD(to)}`;
   return "all dates";
 }
 
-// Every scanned top folder, empty ones included, in the aging charts' order.
+const placements = () => DATA.placements || [];
+
+// Every top folder there is now, empty ones included, plus any that only
+// appear in the record (since renamed or removed), in the aging charts' order.
 function volumeFolders() {
-  const present = new Set([...DATA.folders_available, ...DATA.bills.map((b) => b.folder)]);
+  const present = new Set([...DATA.folders_available, ...placements().map((p) => p.folder)]);
   const rest = [...present].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   return [...new Set([...set().tracked_folders, ...set().collections_folders, ...rest])].filter((f) => present.has(f));
 }
 
 function volumeData() {
   const [from, to] = volumeRange();
-  const bills = DATA.bills.filter((b) => (!from || b.added >= from) && (!to || b.added <= to));
-  const rows = volumeFolders().map((f) => ({ folder: f, bills: bills.filter((b) => b.folder === f) }));
-  return { from, to, bills, rows };
+  const list = placements().filter((p) => (!from || p.date >= from) && (!to || p.date <= to));
+  const folders = volumeFolders();
+  const rows = folders.map((f) => ({ folder: f, n: list.filter((p) => p.folder === f).length }));
+  // Days with anything placed, newest first, each { day, by: { folder: n }, n }.
+  const byDay = new Map();
+  for (const p of list) {
+    if (!byDay.has(p.date)) byDay.set(p.date, { day: p.date, by: {}, n: 0 });
+    const d = byDay.get(p.date);
+    d.by[p.folder] = (d.by[p.folder] || 0) + 1;
+    d.n++;
+  }
+  const days = [...byDay.values()].sort((a, b) => (a.day < b.day ? 1 : -1));
+  // The by-day table only has columns for folders that had something.
+  const dayFolders = folders.filter((f) => rows.find((r) => r.folder === f).n);
+  return { from, to, list, rows, days, dayFolders };
 }
 
 function setVolumeRange(patch) {
@@ -765,70 +789,103 @@ function setVolumeRange(patch) {
   renderVolume();
 }
 
+function openVolumeFiles(folder, day) {
+  const same = VOL_OPEN && VOL_OPEN.folder === folder && VOL_OPEN.day === day;
+  VOL_OPEN = same ? null : { folder, day };
+  renderVolume();
+  if (VOL_OPEN) $("v-files-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+const isOpen = (folder, day) => VOL_OPEN && VOL_OPEN.folder === folder && VOL_OPEN.day === day;
+
+function trackingNote(from) {
+  const since = DATA.volume_since;
+  if (!since) return "";
+  const s = since.slice(0, 10);
+  return `Tracked since ${fmtD(s)}.` + (!from || from < s
+    ? ` Before then, only files that were still in the folders on ${fmtD(s)} are counted, dated by when they reached the catalog.`
+    : "");
+}
+
 function renderVolume() {
   if (!DATA) return;
-  const { from, to, bills, rows } = volumeData();
+  const { from, to, list, rows, days, dayFolders } = volumeData();
   $("v-from").value = from;
   $("v-to").value = to;
   $("v-presets").innerHTML = VOL_PRESETS.map(([k, l]) => `<button data-k="${k}" class="${VOL.preset === k ? "on" : ""}">${esc(l)}</button>`).join("");
   $("v-presets").querySelectorAll("button").forEach((b) => b.onclick = () => setVolumeRange({ preset: b.dataset.k }));
+  $("v-notice").hidden = !DATA.volume_error;
+  $("v-notice").textContent = DATA.volume_error || "";
+  $("v-since").textContent = trackingNote(from);
   const range = describeRange([from, to]);
+  const clear = () => { $("v-table").innerHTML = ""; $("v-days-card").hidden = true; $("v-files-card").hidden = true; };
+  if (!DATA.placements) { $("v-result").textContent = ""; return clear(); }
   if (from && to && from > to) {
     $("v-result").innerHTML = `<span class="warn">The From date is after the To date.</span>`;
-    $("v-table").innerHTML = "";
-    $("v-files-card").hidden = true;
-    return;
+    return clear();
   }
-  const total = bills.length;
-  const unc = bills.filter((b) => b.uncertain).length;
-  $("v-result").innerHTML = `<b>${total}</b> file${total === 1 ? "" : "s"} added ${from || to ? "" : "on "}${esc(range)}` +
-    (unc ? ` · <span title="Created more than a day after it was last modified, so it was likely copied or synced in later than it arrived">${unc} with an uncertain date</span>` : "");
-  $("v-print-head").innerHTML = `<h1>Volume by bill type</h1><div>Files added ${esc(range)}</div>` +
-    `<div>Data as of ${esc(new Date(DATA.as_of).toLocaleString())} · ${total} files · counted by the folder each file is in now, dated by when it was created there</div>`;
-  const max = Math.max(1, ...rows.map((r) => r.bills.length));
+  const total = list.length;
+  $("v-result").innerHTML = `<b>${total}</b> file${total === 1 ? "" : "s"} placed ${from || to ? "" : "on "}${esc(range)}`;
+  $("v-print-head").innerHTML = `<h1>Volume by bill type</h1><div>Files placed ${esc(range)}</div>` +
+    `<div>Data as of ${esc(new Date(DATA.as_of).toLocaleString())} · ${total} files · each file counts toward every folder it was put in, on the day it was put there${DATA.volume_since ? " · " + esc(trackingNote(from)) : ""}</div>`;
+
+  const max = Math.max(1, ...rows.map((r) => r.n));
   const pct = (n) => (total ? `${Math.round((n / total) * 1000) / 10}%` : "—");
   $("v-table").innerHTML = `<tr><th>Folder</th><th class="n">Files</th><th class="n">Share</th><th></th></tr>` +
-    rows.map((r) => `<tr class="click ${VOL_OPEN === r.folder ? "sel" : ""}" data-f="${esc(r.folder)}" title="List these files">` +
+    rows.map((r) => `<tr class="click ${isOpen(r.folder, null) ? "sel" : ""}" data-f="${esc(r.folder)}" title="List these files">` +
       `<td><i class="dot" style="background:${folderColor(r.folder)}"></i>${esc(r.folder)}</td>` +
-      `<td class="n">${r.bills.length}</td><td class="n">${pct(r.bills.length)}</td>` +
-      `<td class="bar"><div class="vbar"><i style="width:${(r.bills.length / max) * 100}%;background:${folderColor(r.folder)}"></i></div></td></tr>`).join("") +
-    `<tr class="click total ${VOL_OPEN === "" ? "sel" : ""}" data-f="" title="List every file"><td>Total</td><td class="n">${total}</td><td class="n">${total ? "100%" : "—"}</td><td></td></tr>`;
-  $("v-table").querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => {
-    VOL_OPEN = VOL_OPEN === tr.dataset.f ? null : tr.dataset.f;
-    renderVolume();
-    if (VOL_OPEN != null) $("v-files-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
-  });
-  renderVolumeFiles(bills, range);
+      `<td class="n">${r.n}</td><td class="n">${pct(r.n)}</td>` +
+      `<td class="bar"><div class="vbar"><i style="width:${(r.n / max) * 100}%;background:${folderColor(r.folder)}"></i></div></td></tr>`).join("") +
+    `<tr class="click total ${isOpen("", null) ? "sel" : ""}" data-f="" title="List every file"><td>Total</td><td class="n">${total}</td><td class="n">${total ? "100%" : "—"}</td><td></td></tr>`;
+  $("v-table").querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => openVolumeFiles(tr.dataset.f, null));
+
+  // One day needs no by-day breakdown: the table above is that day.
+  $("v-days-card").hidden = !days.length || (from && from === to);
+  if (!$("v-days-card").hidden) {
+    const cell = (day, f, n, cls = "") => `<td class="n c ${cls} ${n ? "" : "z"} ${isOpen(f, day) ? "sel" : ""}" data-f="${esc(f)}" data-d="${day}" title="List these files">${n || "·"}</td>`;
+    $("v-days").innerHTML = `<tr><th>Date</th>${dayFolders.map((f) => `<th class="n"><i class="dot" style="background:${folderColor(f)}"></i>${esc(f)}</th>`).join("")}<th class="n">Total</th></tr>` +
+      days.map((d) => `<tr><td>${dow(d.day)} ${fmtD(d.day)}</td>${dayFolders.map((f) => cell(d.day, f, d.by[f] || 0)).join("")}${cell(d.day, "", d.n, "tot")}</tr>`).join("");
+    $("v-days").querySelectorAll("td.c").forEach((td) => td.onclick = () => openVolumeFiles(td.dataset.f, td.dataset.d));
+  }
+  renderVolumeFiles(list, range);
 }
 
-function renderVolumeFiles(bills, range) {
+function renderVolumeFiles(list, range) {
   const card = $("v-files-card");
-  if (VOL_OPEN == null || (VOL_OPEN && !volumeFolders().includes(VOL_OPEN))) { VOL_OPEN = null; card.hidden = true; return; }
-  const list = bills.filter((b) => VOL_OPEN === "" || b.folder === VOL_OPEN)
-    .sort((a, b) => (a.added < b.added ? 1 : a.added > b.added ? -1 : a.name.localeCompare(b.name)));
+  if (!VOL_OPEN || (VOL_OPEN.folder && !volumeFolders().includes(VOL_OPEN.folder))) { VOL_OPEN = null; card.hidden = true; return; }
+  const { folder, day } = VOL_OPEN;
+  const shown = list.filter((p) => (!folder || p.folder === folder) && (!day || p.date === day))
+    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.name.localeCompare(b.name)));
   card.hidden = false;
-  $("v-files-title").textContent = `${VOL_OPEN || "Every folder"} · ${range} · ${list.length} file${list.length === 1 ? "" : "s"}`;
-  $("v-files").innerHTML = `<tr><th>File</th><th>Folder</th><th>Added</th><th>Category</th><th>Tags</th><th class="act"></th></tr>` +
-    (list.map((b) => `<tr>
-      <td class="file"><button class="filelink" data-show="${b.id}" title="Show ${esc(b.path)} in BillManager">${esc(b.name)}</button></td>
-      <td>${esc(b.folder)}${b.subfolder ? `<span class="src"> / ${esc(b.subfolder)}</span>` : ""}</td>
-      <td>${fmtD(b.added)}${b.uncertain ? ' <span class="warn" title="Likely copied or synced in later than it arrived">⚠</span>' : ""}</td>
-      <td><i class="dot" style="background:${catOf(b.category).color}"></i>${esc(catOf(b.category).label)}</td>
-      <td>${b.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</td>
-      <td class="act"><div class="row-actions">
-        <button class="sm" data-open="${b.id}" title="Open the file">Open</button>
-        <button class="sm" data-folder="${b.id}" title="Show in File Explorer">Folder</button></div></td></tr>`).join("") ||
-      `<tr><td colspan="6" class="src empty-row">No files added in this range.</td></tr>`);
+  $("v-files-title").textContent = `${folder || "Every folder"} · ${day ? `${dow(day)} ${fmtD(day)}` : range} · ${shown.length} file${shown.length === 1 ? "" : "s"}`;
+  const now = (p) => p.status === "here" ? `<span class="src">Still here</span>`
+    : p.status === "moved" ? `Moved to ${esc(p.now_folder)}`
+    : `<span class="src" title="Archived or deleted">No longer in the catalog</span>`;
+  $("v-files").innerHTML = `<tr><th>File</th><th>Folder</th><th>Placed</th><th>How</th><th>Now</th><th class="act"></th></tr>` +
+    (shown.map((p) => `<tr>
+      <td class="file">${p.id ? `<button class="filelink" data-show="${p.id}" title="Show in BillManager">${esc(p.name)}</button>` : esc(p.name)}</td>
+      <td>${esc(p.folder)}${p.subfolder ? `<span class="src"> / ${esc(p.subfolder)}</span>` : ""}</td>
+      <td>${fmtDT(p.at)}</td>
+      <td title="${esc(HOW[p.how].title)}">${esc(HOW[p.how].label)}</td>
+      <td>${now(p)}</td>
+      <td class="act">${p.id ? `<div class="row-actions">
+        <button class="sm" data-open="${p.id}" title="Open the file">Open</button>
+        <button class="sm" data-folder="${p.id}" title="Show in File Explorer">Folder</button></div>` : ""}</td></tr>`).join("") ||
+      `<tr><td colspan="6" class="src empty-row">No files placed then.</td></tr>`);
   bindRowActions($("v-files"));
 }
 
 async function exportVolumeCsv() {
-  if (!DATA) return;
-  const { from, to, bills, rows } = volumeData();
+  if (!DATA || !DATA.placements) return;
+  const { from, to, list, rows, days, dayFolders } = volumeData();
   if (from && to && from > to) return alert("The From date is after the To date.");
   const q = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = [`# Volume by bill type — files added ${describeRange([from, to])} — data as of ${DATA.as_of}`, "Folder,Files",
-    ...rows.map((r) => `${q(r.folder)},${r.bills.length}`), `Total,${bills.length}`];
+  const lines = [`# Volume by bill type — files placed ${describeRange([from, to])} — data as of ${DATA.as_of}`,
+    ...(DATA.volume_since ? [`# ${trackingNote(from)}`] : []),
+    "Folder,Files", ...rows.map((r) => `${q(r.folder)},${r.n}`), `Total,${list.length}`];
+  if (days.length) {
+    lines.push("", ["Date", ...dayFolders, "Total"].map(q).join(","),
+      ...[...days].reverse().map((d) => [d.day, ...dayFolders.map((f) => d.by[f] || 0), d.n].join(",")));
+  }
   try {
     await window.aging.saveCsv(`bill-volume-${from || "start"}-to-${to || DATA.today}.csv`, "\ufeff" + lines.join("\r\n"));
   } catch (e) {

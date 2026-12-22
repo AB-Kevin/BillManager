@@ -166,14 +166,6 @@ test("first seen keeps the date a bill first arrived, and an override beats both
   assert.equal(out.result.bills[0].source, "Override");
 });
 
-test("the date a file was added is its earliest created date, whatever the override says", () => {
-  const firstSeen = { "hash-UB-04/a.pdf": "2026-11-02T08:30:00" };
-  const overrides = [{ hash: "hash-UB-04/a.pdf", path: "UB-04/a.pdf", date: "2026-10-20" }];
-  const { result } = report([file("UB-04/a.pdf"), file("Receipts/b.pdf", { tags: ["Entered"] })], { firstSeen, overrides });
-  const added = Object.fromEntries(result.bills.map((b) => [b.name, b.added]));
-  assert.deepEqual(added, { "a.pdf": "2026-11-02", "b.pdf": "2026-11-16" });
-});
-
 test("needs attention: uncertain dates, unknown tags, duplicates, unreadable and non-bill files", () => {
   const { result } = report([
     file("UB-04/copied.pdf", { createdMs: at(2026, 11, 18), modifiedMs: at(2026, 11, 2) }),

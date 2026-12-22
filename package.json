@@ -24,6 +24,7 @@
       "preload.js",
       "preload-aging.js",
       "aging-core.js",
+      "volume-core.js",
       "renderer/**/*"
     ],
     "win": {

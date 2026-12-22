@@ -139,7 +139,8 @@
                 <button id="v-print">Print report</button>
               </div>
             </div>
-            <p class="hint">How many files were put in each folder between two dates. Each file counts toward the folder it's in now, subfolders included, whether or not it's tagged Entered. Its date is when it was created in the folder: the earliest created date any computer has recorded for it. Archive folders aren't scanned, so bills that have since been archived drop out of older ranges.</p>
+            <p class="hint">How many files were put in each folder between two dates, subfolders included, whether or not they're tagged Entered. BillManager records each file as it's put in a folder, whoever puts it there, and keeps counting it after it's moved on, archived or deleted. A file moved from one folder to another counts in both, each on the day it arrived; one that comes back to a folder it was in before isn't counted there again. Click a folder, or a day below, to list its files.</p>
+            <div id="v-notice" class="notice" hidden></div>
             <div class="presets" id="v-presets"></div>
             <div class="filters">
               <label>From <input type="date" id="v-from"></label>
@@ -148,6 +149,11 @@
             <div class="print-head" id="v-print-head"></div>
             <div class="result-line" id="v-result"></div>
             <table class="mini volume" id="v-table"></table>
+            <p class="hint" id="v-since"></p>
+          </section>
+          <section class="card" id="v-days-card" hidden>
+            <div class="card-head"><h2>By day</h2></div>
+            <div class="table-wrap"><table class="mini volume vdays" id="v-days"></table></div>
           </section>
           <section class="card" id="v-files-card" hidden>
             <div class="card-head">

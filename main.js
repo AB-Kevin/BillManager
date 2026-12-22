@@ -9,6 +9,7 @@ const { exiftool } = require("exiftool-vendored");
 const { autoUpdater } = require("electron-updater");
 const { PDFDocument, degrees } = require("pdf-lib");
 const aging = require("./aging-core");
+const volume = require("./volume-core");
 
 const ACCEPTED_EXT = [".pdf", ".jpg", ".jpeg", ".png"];
 
@@ -989,7 +990,11 @@ ipcMain.handle("list-files", async (event, folder, fresh) => {
     if (!live.has(full)) metaCache.delete(full);
   }
   const rotations = readRotations();
-  return Promise.all(found.map(({ relPath }) => buildFileEntry(folder, relPath, rotations)));
+  const entries = await Promise.all(found.map(({ relPath }) => buildFileEntry(folder, relPath, rotations)));
+  // Every refresh (every few minutes, and after a move) also brings the
+  // Volume by bill type record up to date, in the background.
+  schedulePlacementSweep(folder);
+  return entries;
 });
 
 // Autorename and Autoexport hand back each renamed file's new entry, so the
@@ -1029,11 +1034,13 @@ ipcMain.handle("update-file-meta", async (event, folder, relPath, patch) => {
   const ext = path.extname(relPath).toLowerCase();
   const current = await readFileMeta(full, ext);
   const merged = { ...current, ...patch };
+  const hashBefore = headHashOrNull(full);
   let lastErr;
   for (let attempt = 0; attempt <= META_WRITE_RETRIES; attempt++) {
     try {
       await writeFileMeta(full, ext, merged.tags || [], merged.comments || []);
       metaCache.delete(full);
+      noteContentChange(folder, hashBefore, full);
       return merged;
     } catch (err) {
       lastErr = err;
@@ -1056,6 +1063,7 @@ ipcMain.handle("update-file-meta", async (event, folder, relPath, patch) => {
 ipcMain.handle("resave-pdf", async (event, folder, relPath) => {
   const full = path.join(folder, relPath);
   const tmp = `${full}.resave-tmp`;
+  const hashBefore = headHashOrNull(full);
   try {
     const doc = await PDFDocument.load(fs.readFileSync(full), { updateMetadata: false });
     fs.writeFileSync(tmp, await doc.save({ useObjectStreams: false }));
@@ -1067,6 +1075,7 @@ ipcMain.handle("resave-pdf", async (event, folder, relPath) => {
     return { error: `Couldn't resave "${path.basename(relPath)}": ${e.message}` };
   }
   metaCache.delete(full);
+  noteContentChange(folder, hashBefore, full);
   return true;
 });
 
@@ -1190,8 +1199,11 @@ function unhideFile(file) {
 const JSON_WRITE_RETRIES = 3;
 const JSON_WRITE_RETRY_DELAY_MS = 300;
 
-function writeJsonRetrying(file, data, { hidden = false } = {}) {
-  const text = JSON.stringify(data, null, 2);
+function writeJsonRetrying(file, data, options) {
+  writeTextRetrying(file, JSON.stringify(data, null, 2), options);
+}
+
+function writeTextRetrying(file, text, { hidden = false } = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
       if (hidden) unhideFile(file);
@@ -1665,7 +1677,8 @@ ipcMain.handle("run-scheduled-archive", (event, folder) => runScheduledArchive(f
 // the open catalog is against the payment commitment: tiles, a coming-due
 // forecast, the age spread, staff workload, a daily trend and an exportable
 // report. Its Volume by bill type tab counts the files put in each folder
-// between two dates, from the same scan. The rules
+// between two dates, from a record kept as they arrive (see the Volume
+// section below). The rules
 // live in aging-core.js; this part walks the folder, reads each bill's tags
 // (through metaCache, so the main window's reads are reused) and keeps the
 // report's state.
@@ -1740,6 +1753,39 @@ function headHash(full) {
   return crypto.createHash("sha1").update(buf.subarray(0, n)).digest("hex");
 }
 
+// The same, without blocking the main process -- for the background sweep.
+async function headHashAsync(full) {
+  const buf = Buffer.alloc(AGING_HASH_BYTES);
+  const fh = await fs.promises.open(full, "r");
+  let n = 0;
+  try {
+    for (let r; n < buf.length && (r = (await fh.read(buf, n, buf.length - n, n)).bytesRead) > 0; ) n += r;
+  } finally {
+    await fh.close();
+  }
+  return crypto.createHash("sha1").update(buf.subarray(0, n)).digest("hex");
+}
+
+function headHashOrNull(full) {
+  try {
+    return headHash(full);
+  } catch {
+    return null;
+  }
+}
+
+// A file's content hash from agingHashCache while its size and modified time
+// match, else freshly read. `next` collects this walk's hashes, to become the
+// cache once the walk is done (so files no longer there drop out).
+async function cachedHeadHash(full, stat, next, hash = async (f) => headHash(f)) {
+  let hit = agingHashCache.get(full);
+  if (!hit || hit.size !== stat.size || hit.mtimeMs !== stat.mtimeMs) {
+    hit = { size: stat.size, mtimeMs: stat.mtimeMs, hash: await hash(full) };
+  }
+  next.set(full, hit);
+  return hit.hash;
+}
+
 // Every file under the catalog's subfolders (files loose in the catalog
 // itself aren't bills), skipping dot entries, BillManager's archive folder and
 // any folder named in excluded_folder_names (the office's own "archive"
@@ -1790,18 +1836,15 @@ async function readAgingFile(root, f, hashCache) {
   const full = path.join(root, f.rel);
   try {
     const stat = fs.statSync(full);
-    let hit = agingHashCache.get(full);
-    if (!hit || hit.size !== stat.size || hit.mtimeMs !== stat.mtimeMs) {
-      hit = { size: stat.size, mtimeMs: stat.mtimeMs, hash: headHash(full) };
-    }
-    hashCache.set(full, hit);
+    const hash = await cachedHeadHash(full, stat, hashCache);
     const { meta, error } = await readFileMetaCachedOrError(full, path.extname(f.name).toLowerCase(), stat);
     return {
       ...f,
       size: stat.size,
       createdMs: stat.birthtimeMs || stat.ctimeMs,
       modifiedMs: stat.mtimeMs,
-      hash: hit.hash,
+      changedMs: stat.ctimeMs,
+      hash,
       tags: meta.tags,
       tagError: error,
     };
@@ -1866,6 +1909,15 @@ async function scanAging(folder) {
     // The report itself is still right; only the shared record didn't update.
     result.log_error = `First-seen dates and today's trend point weren't saved: ${e.message}`;
   }
+  try {
+    const { placements, since, saveError } = updateVolumeLog(folder, files.filter((f) => f.hash), firstSeen);
+    result.placements = volume.describePlacements(placements, result.bills);
+    result.volume_since = since;
+    if (saveError) result.volume_error = `Today's changes to the volume record weren't saved: ${saveError.message}`;
+  } catch (e) {
+    // Shown on the Volume tab only; the aging report doesn't need it.
+    result.volume_error = friendlyAgingError(e, VOLUME_LOG_FILENAME).message;
+  }
   return result;
 }
 
@@ -1885,6 +1937,126 @@ function scanAgingShared(folder) {
 async function rescanAging(folder) {
   await agingScans.get(folder)?.catch(() => {});
   return scanAgingShared(folder);
+}
+
+// --- Volume by bill type: the record of placements ----------------------------
+// Every time a file is put in one of the catalog's top-level folders, by this
+// app, File Explorer, a scanner or a coworker's computer, a placement is added
+// to .catalog-volume-log.json { since, placements } beside the other catalog
+// files, and kept after the file moves on, is archived or is deleted. The
+// rules are in volume-core.js. Each main-window refresh sweeps the folder in
+// the background (at most once a minute), and so does each Reports scan, on
+// every computer with BillManager open; each write merges with what's on disk.
+// A placement's date comes from the file itself (its created or change time),
+// not from when a sweep happened to notice it.
+const VOLUME_LOG_FILENAME = ".catalog-volume-log.json";
+const VOLUME_SWEEP_GAP_MS = 60 * 1000;
+const volumeSweeps = new Map(); // folder -> { running, again, timer, lastAt }
+// Content changes this app made since the last sweep: [[oldHash, newHash]] by
+// folder. Saving a tag changes an image's or small PDF's hash, so a file
+// tagged and moved straight away would otherwise look like a new arrival.
+const volumeAliases = new Map();
+
+function noteContentChange(folder, hashBefore, full) {
+  const hashAfter = headHashOrNull(full);
+  if (!hashBefore || !hashAfter || hashBefore === hashAfter) return;
+  if (!volumeAliases.has(folder)) volumeAliases.set(folder, []);
+  volumeAliases.get(folder).push([hashBefore, hashAfter]);
+}
+
+// Throws if the record is there but can't be read, so it's never saved over.
+function readVolumeLog(folder) {
+  const raw = readJsonRetrying(path.join(folder, VOLUME_LOG_FILENAME)) || {};
+  return {
+    since: typeof raw.since === "string" ? raw.since : null,
+    placements: volume.normalizePlacements(raw.placements),
+  };
+}
+
+// One placement per line: compact, and still readable in a text editor.
+function volumeLogText({ since, placements }) {
+  return `{"since":${JSON.stringify(since)},"placements":[\n${placements.map((p) => JSON.stringify(p)).join(",\n")}\n]}\n`;
+}
+
+// Adds this walk's files to the record on disk and saves it if that changed
+// anything. Read, update and write all happen in one synchronous stretch, so
+// a sweep and a Reports scan can't interleave their writes. A failed read
+// throws; a failed write is returned as saveError with the updated record.
+function updateVolumeLog(folder, files, firstSeen = {}) {
+  const current = readVolumeLog(folder);
+  const aliases = volumeAliases.get(folder) || [];
+  const next = volume.recordPlacements({ ...current, files, aliases, firstSeen, nowMs: Date.now() });
+  const text = volumeLogText(next);
+  let saveError = null;
+  if (text !== volumeLogText(current)) {
+    try {
+      writeTextRetrying(path.join(folder, VOLUME_LOG_FILENAME), text, { hidden: true });
+    } catch (e) {
+      saveError = e;
+    }
+  }
+  if (!saveError) volumeAliases.get(folder)?.splice(0, aliases.length);
+  return { ...next, saveError };
+}
+
+// The same walk as the Reports scan (archives skipped, top-level folders
+// only), without reading tags.
+async function sweepPlacements(folder) {
+  if (!fs.existsSync(folder)) return;
+  const { settings } = readAgingConfig(folder);
+  let archiveFolder = null;
+  try {
+    archiveFolder = readArchiveConfig(folder).archiveFolder;
+  } catch {}
+  let firstSeen = {};
+  try {
+    firstSeen = readAgingLog(folder).firstSeen;
+  } catch {}
+  const walked = walkAgingFolder(folder, archiveFolder || "Archived", settings.excluded_folder_names);
+  const hashCache = new Map();
+  const files = [];
+  for (const f of walked.files) {
+    if (aging.isTempName(f.name) || !aging.isBillFile(f.name)) continue;
+    const full = path.join(folder, f.rel);
+    try {
+      const stat = await fs.promises.stat(full);
+      const hash = await cachedHeadHash(full, stat, hashCache, headHashAsync);
+      files.push({ ...f, hash, createdMs: stat.birthtimeMs || stat.ctimeMs, changedMs: stat.ctimeMs });
+    } catch {
+      // Locked or just moved: the next sweep picks it up.
+    }
+  }
+  agingHashCache = hashCache;
+  const { saveError } = updateVolumeLog(folder, files, firstSeen);
+  if (saveError) throw saveError;
+}
+
+function schedulePlacementSweep(folder) {
+  if (!folder) return;
+  if (!volumeSweeps.has(folder)) volumeSweeps.set(folder, { running: false, again: false, timer: null, lastAt: 0 });
+  const s = volumeSweeps.get(folder);
+  if (s.running) {
+    s.again = true;
+    return;
+  }
+  if (s.timer) return;
+  s.timer = setTimeout(async () => {
+    s.timer = null;
+    s.running = true;
+    try {
+      await sweepPlacements(folder);
+    } catch (e) {
+      // Nothing to show in the main window; the Reports window reports it.
+      console.error("Volume sweep failed:", e);
+    } finally {
+      s.running = false;
+      s.lastAt = Date.now();
+      if (s.again) {
+        s.again = false;
+        schedulePlacementSweep(folder);
+      }
+    }
+  }, Math.max(0, s.lastAt + VOLUME_SWEEP_GAP_MS - Date.now()));
 }
 
 function setAgingFolder(folder) {

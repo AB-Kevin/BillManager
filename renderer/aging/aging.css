@@ -213,6 +213,13 @@ main .presets button.on { background: var(--soft); border-color: var(--muted); c
 .vbar i { display: block; height: 100%; border-radius: 2px; }
 .volume tr.total td { font-weight: 600; border-top: 2px solid var(--line); border-bottom: none; }
 .volume tr.sel td { background: var(--soft); }
+.vdays { max-width: none; width: auto; }
+.vdays th.n, .vdays td.n { min-width: 64px; }
+.vdays td.c { cursor: pointer; }
+.vdays td.c:hover, .vdays td.c.sel { background: var(--soft); }
+.vdays td.z { color: var(--muted); }
+.vdays td.tot { font-weight: 600; }
+#v-since:empty { display: none; }
 
 .foot { color: var(--muted); font-size: 12px; margin-top: 10px; }
 .print-head { display: none; }
@@ -244,5 +251,5 @@ main .presets button.on { background: var(--soft); border-color: var(--muted); c
   .volume { max-width: none; }
   .volume th, .volume td { font-size: 11px; padding: 4px 6px; }
   .vbar, .vbar i { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .volume tr.sel td { background: none; }
+  .volume tr.sel td, .vdays td.sel { background: none; }
 }

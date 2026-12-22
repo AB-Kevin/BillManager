@@ -15,14 +15,28 @@ internally so they round-trip cleanly.
 **Reports** in the left rail opens a second window with two tabs, both
 reporting on the open folder.
 
-**Volume by bill type** counts how many files were put in each folder between
-two dates (presets for this week, this month and so on, or any range), with
-CSV export and print. Click a folder to list its files. Each file counts
-toward the top-level folder it's in now, subfolders included, whether or not
-it's tagged *Entered*. Its date is the earliest created date any computer has
-recorded for it, not the modified date shown in the main window (that changes
-whenever a tag or comment is saved). Archive folders aren't scanned, so bills
-that have since been archived drop out of older ranges.
+**Volume by bill type** counts how many files were put in each top-level
+folder between two dates (presets for today, yesterday, this week and so on,
+or any range), with a by-day breakdown, CSV export and print. Click a folder,
+a day or a single cell to list those files and where each one is now.
+
+It counts from a permanent record of placements, so a file still counts after
+it's moved on, archived or deleted. Whenever the main window refreshes (every
+few minutes, and after a move) on any computer with BillManager open, and
+whenever Reports scans, BillManager notes every file that has appeared in a
+folder since, whoever put it there: this app, File Explorer, a scanner or a
+coworker's computer. A file new to the catalog is dated by its earliest
+created date; one moved in from another folder by when it was moved (Windows
+updates a file's change time on a move). A file moved from one folder to
+another counts in both. One that comes back to a folder it was in before
+isn't counted there again, which keeps the counts steady while OneDrive is
+still syncing a move. Subfolders roll up into their top-level folder, and
+archive folders aren't counted. Before tracking started, only the files still
+in the folders then are counted, dated by when they reached the catalog.
+
+The record is `.catalog-volume-log.json`, beside `.catalog-tags.json`, one
+placement per line, merged with what's on disk on every write. The rules are
+in `volume-core.js`.
 
 **Bill aging** reports on the open folder against the payment commitment (10 business days by default):
 what's open, overdue and coming due, the age spread, staff workload, a daily
